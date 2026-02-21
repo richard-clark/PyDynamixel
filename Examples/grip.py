@@ -1,63 +1,64 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 
-from pydynamixel import dynamixel, chain
+"""Gripper-style torque-limited close loop using OO helpers.
 
-def grip(ser, joint, incr, limit, velocity, verbose, num_error_attempts):
-    """
-    This function will modify the angular position of the servo with the specified ID until
-    its measured torque exceeds a specified value. This is especailly useful for gripping objects, 
-    as it allows objects of all sizes to be gripped.
-    
-    :param joint: The servo ID of the joint to manipulate.
-    :param incr: The amount by which to increment (or decrement) the current angular position.
-    :param limit: The torque limit, in Dynamixel units. 
-    :param velocity: The velocity at which to change the position.
-    :param verbose: If True, status information will be printed. Default: ``VERBOSE``.
-    :param num_error_attempts: The number of attempts to make to send the packet when an error is encountered.
-    
-    :returns: The angular position at which the torque was exceeded.
-    """
-    # The packet used to read the torque.
-    # This is the same each time it is set.
-    torque_packet = dynamixel.get_read_packet(joint, 0x28, 2)
+Usage:
+    python Examples/grip.py --port COM5 --id 7 --limit 700 --velocity 100 --incr 1 --verbose
+    python Examples/grip.py --port /dev/ttyUSB0 --id 5 --limit 600 --velocity 80 --incr -1
+"""
 
-    # The initial angular position
-    val = chain.read_position(ser, [joint], verbose, num_error_attempts)[0]
+import argparse
 
-    # Loop forever
+from pydynamixel import DynamixelBus, ServoChain
+
+
+def parse_args():
+    """Parse command-line arguments for the torque-limited grip example."""
+    parser = argparse.ArgumentParser(description="Close one servo until torque reaches a threshold.")
+    parser.add_argument("--port", required=True, help="Serial port path (example: COM5 or /dev/ttyUSB0).")
+    parser.add_argument("--baudrate", type=int, default=1_000_000, help="Bus baudrate (default: 1000000).")
+    parser.add_argument("--timeout", type=float, default=0.1, help="Read timeout in seconds (default: 0.1).")
+    parser.add_argument("--id", type=int, default=7, help="Servo ID (default: 7).")
+    parser.add_argument("--incr", type=int, default=1, help="Position increment per step (default: 1).")
+    parser.add_argument("--limit", type=int, default=700, help="Torque threshold (default: 700).")
+    parser.add_argument("--velocity", type=int, default=100, help="Step velocity (default: 100).")
+    parser.add_argument("--verbose", action="store_true", help="Enable step-by-step logging.")
+    return parser.parse_args()
+
+
+def grip(servo_chain, joint, incr, limit, velocity, verbose):
+    """Increase/decrease joint position until load exceeds limit."""
+    bus = servo_chain.bus
+    val = servo_chain.read_position([joint])[0]
+
     while True:
-        # Get the torque
-        resp = dynamixel.write_and_get_response_multiple(ser, torque_packet, joint, verbose, num_error_attempts)
-        torque = resp.data[1] * 256 + resp.data[0]
-        
-        if verbose:
-            print('Torque: {0}'.format(torque))
+        torque = bus.get_torque(joint)
 
-        # Check the torque. If greater than the limit, return.
+        if verbose:
+            print(f"Torque: {torque}")
+
         if torque >= limit:
             if verbose:
-                print('Torque at limit!')
-                
+                print("Torque at limit!")
             return val
-        
-        # Otherwise, increment the angular position. 
+
         val += incr
         if verbose:
-            print('Setting val to {0}.'.format(val))
-        
-        vector = chain.make_vector([val], [joint], velocity)
-        chain.move_to_vector(ser, vector, verbose, num_error_attempts)
-        chain.wait_for_move(ser, [joint], verbose, num_error_attempts)
-    
-if __name__ == '__main__':
-    url = '/dev/tty.usbserial-A9SFBTPX'
-    ser = dynamixel.get_serial_for_url(url)
-    
-    verbose = False
-    num_error_attempts = 10
-    joint = 7
-    limit = 1200
-    velocity = 100
-    incr = 1
-    
-    grip(ser, joint, incr, limit, velocity, verbose, num_error_attempts)
-    
+            print(f"Setting val to {val}.")
+
+        vector = servo_chain.make_vector_constant_velocity([val], [joint], velocity)
+        servo_chain.move_to_vector(vector)
+        servo_chain.wait_for_move([joint])
+
+
+def main():
+    """Continuously close grip until load threshold is reached."""
+    args = parse_args()
+    bus = DynamixelBus.from_url(args.port, baudrate=args.baudrate, timeout=args.timeout, verbose=False, attempts=3)
+    servo_chain = ServoChain(bus)
+    grip(servo_chain, args.id, args.incr, args.limit, args.velocity, args.verbose)
+
+
+if __name__ == "__main__":
+    main()
